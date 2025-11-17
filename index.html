@@ -1,0 +1,759 @@
+<!DOCTYPE html>
+<head>
+    <title>rotate camera</title>
+<style>
+  body {background-color: rgb(33, 56, 83); display:flex; flex-direction: column; align-items: center; justify-content: right;}
+  canvas {border: 1px solid #356;}
+
+     .instruction_text_headline {
+      color: rgb(130, 187, 233);
+      font-size: 15px;
+      text-align: left;
+    }
+
+      .instruction_p {
+    font-weight: normal;  
+    }
+</style>
+</head>
+
+<body>
+
+<h1 style="color:white; font-size: 46px;">
+    Kamerabewegung 카메라 
+  <p style="color:white; font-size: 16px; text-align: left;">
+    Teil 1: Erstellen Sie eine Szene aus mindestens zwei Grundkörpern oder parametrisierten Flächen. 
+    <br>
+    Sie soll interaktiv von allen Seiten einsehbar sein, siehe Interaktion. 
+  </p>
+  <p style="color: white; font-size: 16px; text-align: left;">Teil 2: Erstellen Sie zusätzlich ein rekursives Kugel-Modell. 
+    <br>
+    Die Tiefe der Rekursion soll direkt von der Webseite aus interaktiv einstellbar sein. 
+    <br>
+    Kolorieren Sie das Modell. Die Linien dabei sollen zusätzlich sichtbar sein.
+    <br>
+    Sie können die Kugel in die Szene aus Teil 1 der Aufgabe integrieren.</p>
+
+  <p style="color: white; font-size: 18px; text-align: left;">Paramtrisierte Flächen: Schnecke, Enneper Surface, Borromean Rings (ähnlich), eine Qualle und rekursives Kugel-Modell</p>
+
+   <p style="color: white; font-size: 20px; text-align: left;">Press <span style="color: rgb(177, 221, 105);">→ Right</span> or <span style="color: rgb(177, 221, 105);">← Left </span>to rotate the camera horizontally around the objects.
+    <br>
+    Press <span style="color: rgb(177, 221, 105);">↑ Up</span>  or <span style="color: rgb(177, 221, 105);">↓ Down</span> to rotate the camera vertically around the objects.
+    <br>
+    Press key <span style="color: rgb(177, 221, 105);">"n"</span> to move the camera further away from the objects. (zoom out)
+    <br>
+    Press <span style="color: rgb(177, 221, 105);">Shift </span> and key <span style="color: rgb(177, 221, 105);">"n"</span> to move the camera closer to the objects. (zoom in)
+   </p>
+
+   <p style="color: white; font-size: 20px; text-align: left;">Press the buttons (below) to set the recursion depth for the sphere. <br>
+    It will look as if the sun has become a red giant 
+    and swallowed the planets of our solar system...
+
+  <div style="color:white; margin-top: 10px;">
+    <button id="decDepth" style="font-size: 26px; padding: 10px 15px;">-</button>
+    <span id="depthLabel">0</span>
+    <button id="incDepth" style="font-size: 26px; padding: 10px 15px;">+</button>
+
+</div>
+<canvas id="canvas" width="1000" height="1000"> </canvas>
+    
+
+<script>
+  const canvas = document.getElementById('canvas');
+  const gl = canvas.getContext('webgl');
+  if(!gl){ alert('WebGL not available'); throw new Error('WebGL not available'); }
+
+  const vertexShaderSrc = 
+  ` attribute vec3 pos;
+    attribute vec4 col;
+    varying vec4 color;
+    uniform mat4 mvpMatrix;  // neue Uniform für Kamera/Transformation
+
+    void main() {
+      color = col;
+    gl_Position = mvpMatrix * vec4(pos, 1.0);
+    }
+  `;
+  const fragmentshaderSrc = 
+  ` precision mediump float;
+    varying vec4 color;
+    void main() {
+      gl_FragColor = color;
+    }
+  `;
+
+  function compileShader(src, type){
+    const shader= gl.createShader(type);
+    gl.shaderSource(shader, src);
+    gl.compileShader(shader);
+    if(!gl.getShaderParameter(shader, gl.COMPILE_STATUS)){
+      console.error(gl.getShaderInfoLog(shader));
+    }
+    return shader;
+  }
+
+  const vertexShader = compileShader(vertexShaderSrc, gl.VERTEX_SHADER);
+  const fragmentShader = compileShader(fragmentshaderSrc, gl.FRAGMENT_SHADER);
+
+  const shaderProgram = gl.createProgram();
+  gl.attachShader(shaderProgram, vertexShader);
+  gl.attachShader(shaderProgram, fragmentShader);
+  gl.linkProgram(shaderProgram);
+  gl.useProgram(shaderProgram);
+
+
+  const posAttrib = gl.getAttribLocation(shaderProgram, 'pos');
+  const colAttrib = gl.getAttribLocation(shaderProgram, 'col');
+  const mvpMatrix = gl.getUniformLocation(shaderProgram, "mvpMatrix");  
+
+
+let camAngleX = 0;
+let camAngleY = 0;
+let camDistance = 3.0;  
+
+function cross(a,b){
+  return [
+    a[1]*b[2] - a[2]*b[1],
+    a[2]*b[0] - a[0]*b[2],
+    a[0]*b[1] - a[1]*b[0]
+  ];
+}
+function normalizeVec(v){
+  const l = Math.hypot(v[0], v[1], v[2]) || 1;
+  return [v[0]/l, v[1]/l, v[2]/l];
+}
+
+function lookAt(eye, center, up) {
+  const fx = center[0] - eye[0], fy = center[1] - eye[1], fz = center[2] - eye[2];
+  const fLen = Math.hypot(fx, fy, fz) || 1;
+  const f0 = fx / fLen, f1 = fy / fLen, f2 = fz / fLen;
+
+  const sx = f1 * up[2] - f2 * up[1];
+  const sy = f2 * up[0] - f0 * up[2];
+  const sz = f0 * up[1] - f1 * up[0];
+  const sLen = Math.hypot(sx, sy, sz) || 1;
+  const s0 = sx / sLen, s1 = sy / sLen, s2 = sz / sLen;
+
+  const ux = s1 * f2 - s2 * f1;
+  const uy = s2 * f0 - s0 * f2;
+  const uz = s0 * f1 - s1 * f0;
+
+  const tx = -(s0 * eye[0] + s1 * eye[1] + s2 * eye[2]);
+  const ty = -(ux * eye[0] + uy * eye[1] + uz * eye[2]);
+  const tz =  (f0 * eye[0] + f1 * eye[1] + f2 * eye[2]); 
+
+  return [
+    s0,  s1,  s2,  0,
+    ux,  uy,  uz,  0,
+   -f0, -f1, -f2,  0,
+    tx,  ty,  tz,  1
+  ];
+}
+
+function perspective(fov, aspect, near, far){
+  const f = 1.0 / Math.tan(fov / 2);
+  const nf = 1 / (near - far);
+
+  return [
+    f / aspect, 0, 0, 0,
+    0, f, 0, 0,
+    0, 0, (far + near) * nf, -1,
+    0, 0, (2 * far * near) * nf, 0
+  ];
+}
+
+function multiplyMatrices(a, b) {
+  const r = new Array(16).fill(0);
+  for (let i=0;i<4;i++){
+    for (let j=0;j<4;j++){
+      for (let k=0;k<4;k++){
+        r[j*4 + i] += a[k*4 + i] * b[j*4 + k];
+      }
+    }
+  }
+  return r;
+}
+
+function getViewMatrix() {
+  const cosX = Math.cos(camAngleX), sinX = Math.sin(camAngleX);
+  const cosY = Math.cos(camAngleY), sinY = Math.sin(camAngleY);
+
+  const camX = - camDistance * sinY * cosX;
+  const camY =  camDistance * sinX;
+  const camZ = - camDistance * cosY * cosX;
+
+  const view = lookAt([camX, camY, camZ], [0,0,0], [0,1,0]);
+
+  const aspect = canvas.width / canvas.height;
+  const proj = perspective(45 * Math.PI/180, aspect, 0.1, 100.0);
+
+  return multiplyMatrices(proj, view);
+}
+
+window.addEventListener('keydown', (e) => {
+  const step = 0.05;
+  const rStep = 0.2; 
+  if(e.key === "ArrowUp")    camAngleX = camAngleX - step;
+  else if(e.key === "ArrowDown")  camAngleX = camAngleX + step;
+  else if(e.key === "ArrowLeft")  camAngleY = camAngleY - step;
+  else if(e.key === "ArrowRight") camAngleY = camAngleY + step;
+  else if(e.key.toLowerCase() === 'n') {
+    if (e.shiftKey) {
+      camDistance = Math.max(0.2, camDistance - rStep);
+    } else {
+      camDistance = camDistance + rStep;
+    }
+  }
+});
+
+function multiplyMatrices(a, b) {
+  const r = new Array(16).fill(0);
+  for (let row = 0; row < 4; row++) {
+    for (let col = 0; col < 4; col++) {
+      let sum = 0;
+      for (let k = 0; k < 4; k++) {
+        sum += a[k*4 + row] * b[col*4 + k];
+      }
+      r[col*4 + row] = sum;
+    }
+  }
+  return r;
+}
+
+function subdivideTriangle(v1, v2, v3, depth, vertices, colors) {
+    if (depth === 0) {
+        vertices.push(...v1, ...v2, ...v3);
+
+        const color = [1.0, 0.5 + 0.5*v1[1], 0.0, 1.0];
+        colors.push(...color, ...color, ...color);
+
+        return;
+    }
+
+    const v12 = normalize(mix(v1, v2));
+    const v23 = normalize(mix(v2, v3));
+    const v31 = normalize(mix(v3, v1));
+
+    subdivideTriangle(v1, v12, v31, depth-1, vertices, colors);
+    subdivideTriangle(v2, v23, v12, depth-1, vertices, colors);
+    subdivideTriangle(v3, v31, v23, depth-1, vertices, colors);
+    subdivideTriangle(v12, v23, v31, depth-1, vertices, colors);
+}
+
+function mix(a, b) { return [(a[0]+b[0])/2, (a[1]+b[1])/2, (a[2]+b[2])/2]; }
+function normalize(v) {
+    const len = Math.hypot(v[0], v[1], v[2]);
+    return [v[0]/len, v[1]/len, v[2]/len];
+}
+
+function createRecuSphere(depth = 2, radius = 0.5) {
+    const vertices = [];
+    const colors = [];
+    const tris = [];
+
+    const top = [0, radius, 0];
+    const bottom = [0, -radius, 0];
+    const front = [0, 0, radius];
+    const back  = [0, 0, -radius];
+    const left  = [-radius, 0, 0];
+    const right = [radius, 0, 0];
+
+    const baseTris = [
+        [top, front, right], [top, right, back],
+        [top, back, left], [top, left, front],
+        [bottom, right, front], [bottom, back, right],
+        [bottom, left, back], [bottom, front, left]
+    ];
+
+    baseTris.forEach(tri => subdivideTriangle(tri[0], tri[1], tri[2], depth, vertices, colors));
+
+    const indicesTris = new Uint16Array(vertices.length / 3 * 3);
+    for (let i = 0; i < vertices.length / 3; i++) {
+        indicesTris[i] = i;
+    }
+
+    const indicesLines = [];
+    for (let i = 0; i < indicesTris.length; i += 3) {
+        indicesLines.push(indicesTris[i], indicesTris[i+1]);
+        indicesLines.push(indicesTris[i+1], indicesTris[i+2]);
+        indicesLines.push(indicesTris[i+2], indicesTris[i]);
+    }
+
+    return {
+        vertices: new Float32Array(vertices),
+        colors: new Float32Array(colors),
+        indicesLines: new Uint16Array(indicesLines),
+        indicesTris
+    };
+}
+
+
+// Schnecke
+function createSnail(scale = 0.0025, tx = -0.7, ty = 0.0, tz = 0.0){
+  const n = 50, m = 10;
+  const vertices = new Float32Array(3*(n+1)*(m+1));
+  const colors  = new Float32Array(4*(n+1)*(m+1));
+  const indicesLines = [];
+  const indicesTris  = [];
+  
+  let a=240, b=43, c=1, k=-1, w=0.1;
+  let u=-50, du = 49/n, dv = 2*Math.PI/m;
+  let iTris = 0;
+
+  for(let i=0;i<=n;i++, u+=du){
+    let v = 0;
+    for(let j=0;j<=m;j++, v+=dv){
+      const idx = i*(m+1)+j;
+      const iVertex = idx;
+      const h = 1 - 0.5*v;
+
+      let x = Math.exp(w*u) * (a + b * Math.cos(v)) * Math.cos(u);
+      let y = Math.exp(w*u) * (a + b * Math.cos(v)) * Math.sin(u);
+      let z = Math.exp(w*u) * b * Math.sin(v);
+
+      x = x * scale + tx;
+      y = y * scale + ty;
+      z = z * scale + tz;
+
+      vertices[idx*3]   = x;
+      vertices[idx*3+1] = y;
+      vertices[idx*3+2] = z;
+
+      const uNorm = i / n;
+      const vNorm = j / m;
+      const colR = 0.5 + 0.5 * Math.sin( (uNorm*6.2831) + (vNorm*3.1415) );
+      const colG = 0.5 + 0.5 * Math.cos( (uNorm*6.2831) - (vNorm*1.5707) );
+      const colB = 0.4 + 0.6 * Math.sin( (vNorm*6.2831) * 0.5 + uNorm*1.2 );
+
+      colors[idx*4]   = colR;
+      colors[idx*4+1] = colG;
+      colors[idx*4+2] = colB;
+      colors[idx*4+3] = 1.0;
+
+      if(i>0 && j>0){
+    indicesLines.push(iVertex - 1, iVertex);
+    indicesLines.push(iVertex - (m+1), iVertex);
+
+    indicesTris[iTris++] = iVertex;
+    indicesTris[iTris++] = iVertex - 1;
+    indicesTris[iTris++] = iVertex - (m+1);
+
+    indicesTris[iTris++] = iVertex - 1;
+    indicesTris[iTris++] = iVertex - (m+1) - 1;
+    indicesTris[iTris++] = iVertex - (m+1);
+}
+
+    }
+  }
+
+  return {
+    vertices,
+    colors,
+    indicesLines: new Uint16Array(indicesLines),
+    indicesTris:  new Uint16Array(indicesTris)
+  };
+}
+
+
+//zum Drehen
+function rotateX_point(x, y, z, angle){
+  const c = Math.cos(angle), s = Math.sin(angle);
+  return [ x, y*c - z*s, y*s + z*c ];
+}
+function rotateY_point(x, y, z, angle){
+  const c = Math.cos(angle), s = Math.sin(angle);
+  return [ x*c + z*s, y, -x*s + z*c ];
+}
+
+
+// 3 Ringe
+function createRing({
+  R = 0.35, r = 0.12,
+  n = 120, m = 48,
+  waveY = 0.12,
+  scale = 0.5, tx = 0.0, ty = 0.0, tz = 0.0,
+  rotateX = 0, rotateY = 0, rotateZ = 0
+} = {}) {
+  const vertices = new Float32Array(3 * (n + 1) * (m + 1));
+  const colors   = new Float32Array(4 * (n + 1) * (m + 1));
+  const indicesLines = [];
+  const indicesTris  = [];
+  let iTris = 0;
+
+  for (let i = 0; i <= n; i++) {
+    const u = (i / n) * Math.PI * 2;
+    for (let j = 0; j <= m; j++) {
+      const v = (j / m) * Math.PI * 2;
+      const idx = i * (m + 1) + j; 
+      const base = (R + r * Math.cos(v));
+      let x = base * Math.cos(u);
+      let y = r * Math.sin(v) + waveY * Math.sin(3 * u + Math.PI / 2);
+      let z = base * Math.sin(u); 
+      let yRot = y * Math.cos(rotateX) - z * Math.sin(rotateX);
+      let zRot = y * Math.sin(rotateX) + z * Math.cos(rotateX);
+      y = yRot; z = zRot;
+
+      let xRot = x * Math.cos(rotateY) + z * Math.sin(rotateY);
+      zRot = -x * Math.sin(rotateY) + z * Math.cos(rotateY);
+      x = xRot; z = zRot;
+
+      xRot = x * Math.cos(rotateZ) - y * Math.sin(rotateZ);
+      yRot = x * Math.sin(rotateZ) + y * Math.cos(rotateZ);
+      x = xRot; y = yRot;
+
+      vertices[idx * 3]     = x * scale + tx;
+      vertices[idx * 3 + 1] = y * scale + ty;
+      vertices[idx * 3 + 2] = z * scale + tz;
+
+      const uNorm = i / n;
+      const vNorm = j / m;
+      
+      colors[idx * 4]     = 1.0;   
+      colors[idx * 4 + 1] = 0.55 + 0.2*Math.sin(u*6 + v*4); 
+      colors[idx * 4 + 2] = 0.0;   
+      colors[idx * 4 + 3] = 1.0;  
+
+      if (i > 0 && j > 0) {
+        indicesLines.push(idx - 1, idx);
+        indicesLines.push(idx - (m + 1), idx);
+        indicesTris[iTris++] = idx;
+        indicesTris[iTris++] = idx - 1;
+        indicesTris[iTris++] = idx - (m + 1);
+
+        indicesTris[iTris++] = idx - 1;
+        indicesTris[iTris++] = idx - (m + 1) - 1;
+        indicesTris[iTris++] = idx - (m + 1);
+      }
+    }
+  }
+
+  return {
+    vertices,
+    colors,
+    indicesLines: new Uint16Array(indicesLines),
+    indicesTris:  new Uint16Array(indicesTris)
+  };
+}
+
+const ringMajorRadius = 0.3;
+const ringMinorRadius = 0.09;
+const commonN = 44, commonM = 18;
+const ringScale = 0.5;
+const ringAmpY = 0.12; 
+
+const ring1 = createRing({
+  R: ringMajorRadius, r: ringMinorRadius, n: commonN, m: commonM,
+  waveY: ringAmpY,
+  scale: ringScale, tx: 0.8, ty: -0.7, tz: (ringMajorRadius * Math.sqrt(3) / 3) * ringScale,
+  rotateX: Math.PI/2.0,
+  rotateZ: Math.PI/1
+});
+const ring2 = createRing({
+  R: ringMajorRadius, r: ringMinorRadius, n: commonN, m: commonM,
+  waveY: ringAmpY,
+  scale: ringScale, tx: 4.3 * ringMajorRadius * ringScale, ty: -0.6, tz: (-ringMajorRadius* Math.sqrt(3) / 6) * ringScale,
+  rotateX: Math.PI/2.0,
+  
+});
+const ring3 = createRing({
+  R: ringMajorRadius, r: ringMinorRadius, n: commonN, m: commonM,
+  waveY: ringAmpY,
+  scale: ringScale, tx: 3.4 * ringMajorRadius * ringScale, ty: -0.7, tz: (-ringMajorRadius * Math.sqrt(3) / 6) * ringScale,
+  rotateX: Math.PI/2.0,
+  rotateZ: 25
+});
+
+const bufRing1 = makeBuffers(ring1);
+const bufRing2 = makeBuffers(ring2);
+const bufRing3 = makeBuffers(ring3);
+
+drawObject(bufRing1, [1,1,1,1], true);
+drawObject(bufRing2, [1,1,1,1], true);
+drawObject(bufRing3, [1,1,1,1], true);
+
+
+// Enneper surface - Schmetterling
+function createEnneper({
+  n = 120, m = 120,
+  scale = 0.06,           
+  tx = 0.0, ty = 0.0, tz = 0.0,
+  rotateX = Math.PI/6,  
+  rotateY = Math.PI/8,
+  rotateZ = 0
+} = {}) {
+  const vertices = new Float32Array(3 * (n + 1) * (m + 1));
+  const colors   = new Float32Array(4 * (n + 1) * (m + 1));
+  const indicesLines = [];
+  const indicesTris = [];
+  let iTris = 0;
+
+  const uMin = -2, uMax = 2;
+  const vMin = -2, vMax = 2;
+
+  for (let i = 0; i <= n; i++) {
+    const u = uMin + (i / n) * (uMax - uMin);
+    for (let j = 0; j <= m; j++) {
+      const v = vMin + (j / m) * (vMax - vMin);
+      const idx = i * (m + 1) + j;
+      const u2 = u * u, u3 = u2 * u;
+      const v2 = v * v, v3 = v2 * v;
+
+      let x = u - (u3 / 3) + u * v2;
+      let y = v - (v3 / 3) + u2 * v;
+      let z = u2 - v2;
+
+      let yRot = y * Math.cos(rotateX) - z * Math.sin(rotateX);
+      let zRot = y * Math.sin(rotateX) + z * Math.cos(rotateX);
+      y = yRot; z = zRot;
+    
+      let xRot = x * Math.cos(rotateY) + z * Math.sin(rotateY);
+      zRot = -x * Math.sin(rotateY) + z * Math.cos(rotateY);
+      x = xRot; z = zRot;
+
+      xRot = x * Math.cos(rotateZ) - y * Math.sin(rotateZ);
+      yRot = x * Math.sin(rotateZ) + y * Math.cos(rotateZ);
+      x = xRot; y = yRot;
+
+      vertices[idx * 3]     = x * scale + tx;
+      vertices[idx * 3 + 1] = y * scale + ty;
+      vertices[idx * 3 + 2] = z * scale + tz;
+
+      const uNorm = (i / n);
+      const vNorm = (j / m);
+      colors[idx * 4]     = 0.45 + 0.45 * Math.sin(u * 0.7 + v * 0.3);
+      colors[idx * 4 + 1] = 0.35 + 0.45 * Math.cos(u * 0.9 - v * 0.6);
+      colors[idx * 4 + 2] = 0.4  + 0.4  * Math.sin(v * 3.0 + u * 0.4);
+      colors[idx * 4 + 3] = 1.0;
+
+      if (i > 0 && j > 0) {
+        indicesLines.push(idx - 1, idx);
+        indicesLines.push(idx - (m + 1), idx);
+
+        indicesTris[iTris++] = idx;
+        indicesTris[iTris++] = idx - 1;
+        indicesTris[iTris++] = idx - (m + 1);
+
+        indicesTris[iTris++] = idx - 1;
+        indicesTris[iTris++] = idx - (m + 1) - 1;
+        indicesTris[iTris++] = idx - (m + 1);
+      }
+    }
+  }
+
+  return {
+    vertices,
+    colors,
+    indicesLines: new Uint16Array(indicesLines),
+    indicesTris:  new Uint16Array(indicesTris)
+  };
+}
+
+//Qualle
+function createJellyfish({
+  scale = 0.6, tx = 0.0, ty = -0.2, tz = 0.0,
+  n = 50, m = 26, 
+  Tentacle = 0.3, 
+  rotateX = -Math.PI/2,  
+  rotateY = 0 
+
+} = {}) {
+  const vertices = new Float32Array(3 * (n+1) * (m+1));
+  const colors   = new Float32Array(4 * (n+1) * (m+1));
+  const indicesLines = [];
+  const indicesTris  = [];
+  let iTris = 0;
+
+  for(let i=0; i<=n; i++){
+    const u = i/n; 
+    for(let j=0; j<=m; j++){
+      const v = (j/m) * Math.PI * 2; 
+      const idx = i*(m+1) + j;
+
+      let R = 0.5 * Math.sqrt(1 - u*u); 
+      let x = R * Math.cos(v);
+      let y = R * Math.sin(v);
+      let z = 0.5 * u;
+
+      if(u > 0.6){ 
+      let t = (u-0.6)/0.4;
+      x += 0.1 * Math.sin(5*v) * t;
+      y += 0.1 * Math.cos(4*v) * t;
+      z += 0.24 * t; 
+    }
+
+      [x, y, z] = rotateX_point(x, y, z, rotateX);
+      [x, y, z] = rotateY_point(x, y, z, rotateY);
+   
+      vertices[idx*3]   = x * scale + tx;
+      vertices[idx*3+1] = y * scale + ty;
+      vertices[idx*3+2] = z * scale + tz;
+
+      colors[idx*4]   = 0.5 + 0.5*u;   
+      colors[idx*4+1] = 0.2 + 0.3*u;   
+      colors[idx*4+2] = 0.8 - 0.5*u;   
+      colors[idx*4+3] = 1.0;
+
+      if(i>0 && j>0){
+        indicesLines.push(idx-1, idx);
+        indicesLines.push(idx-(m+1), idx);
+
+        indicesTris[iTris++] = idx;
+        indicesTris[iTris++] = idx-1;
+        indicesTris[iTris++] = idx-(m+1);
+
+        indicesTris[iTris++] = idx-1;
+        indicesTris[iTris++] = idx-(m+1)-1;
+        indicesTris[iTris++] = idx-(m+1);
+      }
+    }
+  }
+
+  return {
+    vertices,
+    colors,
+    indicesLines: new Uint16Array(indicesLines),
+    indicesTris:  new Uint16Array(indicesTris)
+  };
+}
+
+
+function makeBuffers(obj){
+  const vbo = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+  gl.bufferData(gl.ARRAY_BUFFER, obj.vertices, gl.STATIC_DRAW);
+
+  const cbo = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, cbo);
+  gl.bufferData(gl.ARRAY_BUFFER, obj.colors, gl.STATIC_DRAW);
+
+  const iboTris = gl.createBuffer();
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, iboTris);
+  gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, obj.indicesTris, gl.STATIC_DRAW);
+  iboTris.count = obj.indicesTris.length;
+
+  const iboLines = gl.createBuffer();
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, iboLines);
+  gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, obj.indicesLines, gl.STATIC_DRAW);
+  iboLines.count = obj.indicesLines.length;
+
+  return { vbo, cbo, iboTris, iboLines };
+}
+function drawObject(buff, lineColor = [0.05,0.05,0.05,1.0], showFill = true) {
+  if (showFill) {
+    gl.bindBuffer(gl.ARRAY_BUFFER, buff.vbo);
+    gl.vertexAttribPointer(posAttrib, 3, gl.FLOAT, false, 0, 0);
+    gl.enableVertexAttribArray(posAttrib);
+
+    gl.bindBuffer(gl.ARRAY_BUFFER, buff.cbo);
+    gl.vertexAttribPointer(colAttrib, 4, gl.FLOAT, false, 0, 0);
+    gl.enableVertexAttribArray(colAttrib);
+
+    gl.enable(gl.POLYGON_OFFSET_FILL);
+    gl.polygonOffset(1.0, 1.0);
+
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, buff.iboTris);
+    gl.drawElements(gl.TRIANGLES, buff.iboTris.count, gl.UNSIGNED_SHORT, 0);
+
+    gl.disable(gl.POLYGON_OFFSET_FILL);
+    
+  }
+  gl.bindBuffer(gl.ARRAY_BUFFER, buff.vbo);
+  gl.vertexAttribPointer(posAttrib, 3, gl.FLOAT, false, 0, 0);
+  gl.enableVertexAttribArray(posAttrib);
+
+  gl.disableVertexAttribArray(colAttrib);
+  gl.vertexAttrib4f(colAttrib, lineColor[0], lineColor[1], lineColor[2], lineColor[3]);
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, buff.iboLines);
+  gl.lineWidth(1.0);
+  gl.drawElements(gl.LINES, buff.iboLines.count, gl.UNSIGNED_SHORT, 0);
+  gl.enableVertexAttribArray(colAttrib);
+}
+
+const snail = createSnail(0.0015, -0.65, 0.7, 0.0, 80, 10);
+const ring = createRing({scale:0.25, tx:0.0, ty:-0.4, tz:0.0, n:120, m: 48,})
+const enne = createEnneper({scale:0.04, tx:0.6, ty:0.7, tz:0.0, n:50, m:20, rotateX: Math.PI/8, rotateY: Math.PI/1})
+const quall = createJellyfish({scale:0.55, tx:-0.65, ty:-0.88, tz:0.0, Tentacle:0.3, rotateX:-Math.PI/2.3, rotateY: 0});
+
+const bufsnail = makeBuffers(snail);
+const bufRing = makeBuffers(ring);
+const bufEnne = makeBuffers(enne);
+const bufQuall = makeBuffers(quall);
+const Rring1 = createRing({R:ringMajorRadius, r:ringMinorRadius, n:commonN, m:commonM, waveY:ringAmpY, scale:1.0, tx:0.0, ty:-0.2, tz:0.2, rotateX: Math.PI/2});
+const Rring2 = createRing({R:ringMajorRadius, r:ringMinorRadius, n:commonN, m:commonM, waveY:ringAmpY, scale:1.0, tx:0.5, ty:-0.2, tz:-0.1, rotateX: Math.PI/2});
+const Rring3 = createRing({R:ringMajorRadius, r:ringMinorRadius, n:commonN, m:commonM, waveY:ringAmpY, scale:1.0, tx:-0.4, ty:-0.2, tz:-0.1, rotateX: Math.PI/2});
+
+const bufRings1 = makeBuffers(Rring1);
+const bufRings2 = makeBuffers(Rring2);
+const bufRings3 = makeBuffers(Rring3);
+
+gl.clearColor(0.13, 0.2, 0.28, 1.0);
+gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+gl.enable(gl.DEPTH_TEST);
+gl.frontFace(gl.CCW); 
+
+gl.enable(gl.POLYGON_OFFSET_FILL);
+gl.polygonOffset(2.0, 2.0);
+
+drawObject(bufsnail, [1.0,1.0,1.0,1.0], true);  
+drawObject(bufRing1, [1,1,1,1], true);
+drawObject(bufRing2, [1,1,1,1], true);
+drawObject(bufRing3, [1,1,1,1], true);
+drawObject(bufEnne, [1,1,1,1], true);
+drawObject(bufQuall, [1,1,1,1], true);
+
+
+function updateSphere() {
+    const sphere = createRecuSphere(sphereDepth, 0.1); 
+    bufSphere = makeBuffers(sphere);
+}
+
+let sphereDepth = 0;
+
+document.getElementById('incDepth').addEventListener('click', () => {
+    if(sphereDepth < 5) sphereDepth++;
+    document.getElementById('depthLabel').innerText = sphereDepth;
+    updateSphere();
+});
+
+document.getElementById('decDepth').addEventListener('click', () => {
+    if(sphereDepth > 0) sphereDepth--;
+    document.getElementById('depthLabel').innerText = sphereDepth;
+    updateSphere();
+});
+
+let bufSphere;
+
+updateSphere();
+
+function render() {
+    gl.viewport(0, 0, canvas.width, canvas.height);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    
+
+    const mvp = getViewMatrix();
+    gl.uniformMatrix4fv(mvpMatrix, false, new Float32Array(mvp));
+
+    drawObject(bufsnail, [1,1,1,1], true);
+    drawObject(bufRing1, [1,1,1,1], true);
+    drawObject(bufRing2, [1,1,1,1], true);
+    drawObject(bufRing3, [1,1,1,1], true);
+    drawObject(bufEnne, [1,1,1,1], true);
+    drawObject(bufQuall, [1,1,1,1], true);
+
+    if(bufSphere) drawObject(bufSphere, [1,1,1,1], true);
+
+    requestAnimationFrame(render);
+}
+
+render();
+
+</script>
+
+  <div class="instruction_text_headline">
+ <h3 style="color: white; font-size: 15px; text-align: left; margin-top: 35px;">Material Sources and Documentation</h3>
+
+  <p class="instruction_p" >JS-, HTML-IDE: Visual Studio Code; Graphical Visualisation Technologies (BHT MIM 20 W25), EA5 - HS-Emden-Leer </p>
+  <p class="instruction_p">Note: I used four parametrized surfaces of my project task "Parametrized Surfaces" and added the sphere and the camera movement.</p>
+  </div>
+</body>
+</html>
